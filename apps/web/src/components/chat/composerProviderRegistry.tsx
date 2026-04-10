@@ -12,6 +12,7 @@ import { TraitsMenuContent, TraitsPicker } from "./TraitsPicker";
 import {
   normalizeClaudeModelOptionsWithCapabilities,
   normalizeCodexModelOptionsWithCapabilities,
+  normalizeOllamaModelOptions,
 } from "@t3tools/shared/model";
 
 export type ComposerProviderStateInput = {
@@ -65,24 +66,27 @@ function getProviderStateFromCapabilities(
 ): ComposerProviderState {
   const { provider, model, models, prompt, modelOptions } = input;
   const caps = getProviderModelCapabilities(models, model, provider);
-  const providerOptions = modelOptions?.[provider];
+  let promptEffort: string | null = null;
+  let normalizedOptions: ProviderModelOptions[ProviderKind] | undefined;
 
-  // Resolve effort
-  const rawEffort = providerOptions
-    ? "effort" in providerOptions
-      ? providerOptions.effort
-      : "reasoningEffort" in providerOptions
-        ? providerOptions.reasoningEffort
-        : null
-    : null;
-
-  const promptEffort = resolveEffort(caps, rawEffort) ?? null;
-
-  // Normalize options for dispatch
-  const normalizedOptions =
-    provider === "codex"
-      ? normalizeCodexModelOptionsWithCapabilities(caps, providerOptions)
-      : normalizeClaudeModelOptionsWithCapabilities(caps, providerOptions);
+  switch (provider) {
+    case "codex": {
+      const providerOptions = modelOptions?.codex;
+      promptEffort = resolveEffort(caps, providerOptions?.reasoningEffort ?? null) ?? null;
+      normalizedOptions = normalizeCodexModelOptionsWithCapabilities(caps, providerOptions);
+      break;
+    }
+    case "claudeAgent": {
+      const providerOptions = modelOptions?.claudeAgent;
+      promptEffort = resolveEffort(caps, providerOptions?.effort ?? null) ?? null;
+      normalizedOptions = normalizeClaudeModelOptionsWithCapabilities(caps, providerOptions);
+      break;
+    }
+    case "ollama": {
+      normalizedOptions = normalizeOllamaModelOptions(modelOptions?.ollama);
+      break;
+    }
+  }
 
   // Ultrathink styling (driven by capabilities data, not provider identity)
   const ultrathinkActive =
@@ -190,6 +194,11 @@ const composerProviderRegistry: Record<ProviderKind, ProviderRegistryEntry> = {
           onPromptChange={onPromptChange}
         />
       ),
+  },
+  ollama: {
+    getState: (input) => getProviderStateFromCapabilities(input),
+    renderTraitsMenuContent: () => null,
+    renderTraitsPicker: () => null,
   },
 };
 

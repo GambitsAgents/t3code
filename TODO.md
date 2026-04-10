@@ -11,3 +11,7 @@
 ## Bigger things
 
 - [ ] Queueing messages
+
+## Forked things
+
+- [ ] Ollama Support

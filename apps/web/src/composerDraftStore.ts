@@ -528,7 +528,30 @@ function shouldRemoveDraft(draft: ComposerThreadDraftState): boolean {
 }
 
 function normalizeProviderKind(value: unknown): ProviderKind | null {
-  return value === "codex" || value === "claudeAgent" ? value : null;
+  return value === "codex" || value === "claudeAgent" || value === "ollama" ? value : null;
+}
+
+function buildStoredModelSelection(input: {
+  provider: ProviderKind;
+  model: string;
+  options?: ProviderModelOptions[ProviderKind] | undefined;
+}): ModelSelection {
+  const { model, provider } = input;
+
+  switch (provider) {
+    case "codex": {
+      const options = input.options as ProviderModelOptions["codex"] | undefined;
+      return options ? { provider, model, options } : { provider, model };
+    }
+    case "claudeAgent": {
+      const options = input.options as ProviderModelOptions["claudeAgent"] | undefined;
+      return options ? { provider, model, options } : { provider, model };
+    }
+    case "ollama": {
+      const options = input.options as ProviderModelOptions["ollama"] | undefined;
+      return options ? { provider, model, options } : { provider, model };
+    }
+  }
 }
 
 function normalizeProviderModelOptions(
@@ -544,6 +567,10 @@ function normalizeProviderModelOptions(
   const claudeCandidate =
     candidate?.claudeAgent && typeof candidate.claudeAgent === "object"
       ? (candidate.claudeAgent as Record<string, unknown>)
+      : null;
+  const ollamaCandidate =
+    candidate?.ollama && typeof candidate.ollama === "object"
+      ? (candidate.ollama as Record<string, unknown>)
       : null;
 
   const codexReasoningEffort: CodexReasoningEffort | undefined =
@@ -612,13 +639,24 @@ function normalizeProviderModelOptions(
           ...(claudeContextWindow !== undefined ? { contextWindow: claudeContextWindow } : {}),
         }
       : undefined;
+  const ollamaConnectionId =
+    typeof ollamaCandidate?.connectionId === "string" && ollamaCandidate.connectionId.length > 0
+      ? ollamaCandidate.connectionId
+      : undefined;
+  const ollama =
+    ollamaConnectionId !== undefined
+      ? {
+          connectionId: ollamaConnectionId,
+        }
+      : undefined;
 
-  if (!codex && !claude) {
+  if (!codex && !claude && !ollama) {
     return null;
   }
   return {
     ...(codex ? { codex } : {}),
     ...(claude ? { claudeAgent: claude } : {}),
+    ...(ollama ? { ollama } : {}),
   };
 }
 
@@ -649,12 +687,17 @@ function normalizeModelSelection(
     provider,
     provider === "codex" ? legacy?.legacyCodex : undefined,
   );
-  const options = provider === "codex" ? modelOptions?.codex : modelOptions?.claudeAgent;
-  return {
+  const options =
+    provider === "codex"
+      ? modelOptions?.codex
+      : provider === "claudeAgent"
+        ? modelOptions?.claudeAgent
+        : modelOptions?.ollama;
+  return buildStoredModelSelection({
     provider,
     model,
-    ...(options ? { options } : {}),
-  };
+    options,
+  });
 }
 
 // ── Legacy sync helpers (used only during migration from v2 storage) ──
@@ -667,11 +710,11 @@ function legacySyncModelSelectionOptions(
     return null;
   }
   const options = modelOptions?.[modelSelection.provider];
-  return {
+  return buildStoredModelSelection({
     provider: modelSelection.provider,
     model: modelSelection.model,
-    ...(options ? { options } : {}),
-  };
+    options,
+  });
 }
 
 function legacyMergeModelSelectionIntoProviderModelOptions(
@@ -715,17 +758,17 @@ function legacyToModelSelectionByProvider(
   const result: Partial<Record<ProviderKind, ModelSelection>> = {};
   // Add entries from the options bag (for non-active providers)
   if (modelOptions) {
-    for (const provider of ["codex", "claudeAgent"] as const) {
+    for (const provider of ["codex", "claudeAgent", "ollama"] as const) {
       const options = modelOptions[provider];
       if (options && Object.keys(options).length > 0) {
-        result[provider] = {
+        result[provider] = buildStoredModelSelection({
           provider,
           model:
             modelSelection?.provider === provider
               ? modelSelection.model
               : DEFAULT_MODEL_BY_PROVIDER[provider],
           options,
-        };
+        });
       }
     }
   }
@@ -2212,11 +2255,11 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
                 nextMap[normalized.provider] = normalized;
               } else {
                 // No options in selection → preserve existing options, update provider+model
-                nextMap[normalized.provider] = {
+                nextMap[normalized.provider] = buildStoredModelSelection({
                   provider: normalized.provider,
                   model: normalized.model,
-                  ...(current?.options ? { options: current.options } : {}),
-                };
+                  options: current?.options,
+                });
               }
             }
             const nextActiveProvider = normalized?.provider ?? base.activeProvider;
@@ -2253,21 +2296,23 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
             }
             const base = existing ?? createEmptyThreadDraft();
             const nextMap = { ...base.modelSelectionByProvider };
-            for (const provider of ["codex", "claudeAgent"] as const) {
+            for (const provider of ["codex", "claudeAgent", "ollama"] as const) {
               // Only touch providers explicitly present in the input
               if (!normalizedOpts || !(provider in normalizedOpts)) continue;
               const opts = normalizedOpts[provider];
               const current = nextMap[provider];
               if (opts) {
-                nextMap[provider] = {
+                nextMap[provider] = buildStoredModelSelection({
                   provider,
                   model: current?.model ?? DEFAULT_MODEL_BY_PROVIDER[provider],
                   options: opts,
-                };
+                });
               } else if (current?.options) {
                 // Remove options but keep the selection
-                const { options: _, ...rest } = current;
-                nextMap[provider] = rest as ModelSelection;
+                nextMap[provider] = buildStoredModelSelection({
+                  provider,
+                  model: current.model,
+                });
               }
             }
             if (Equal.equals(base.modelSelectionByProvider, nextMap)) {
@@ -2310,14 +2355,16 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
             const nextMap = { ...base.modelSelectionByProvider };
             const currentForProvider = nextMap[normalizedProvider];
             if (providerOpts) {
-              nextMap[normalizedProvider] = {
+              nextMap[normalizedProvider] = buildStoredModelSelection({
                 provider: normalizedProvider,
                 model: currentForProvider?.model ?? DEFAULT_MODEL_BY_PROVIDER[normalizedProvider],
                 options: providerOpts,
-              };
+              });
             } else if (currentForProvider?.options) {
-              const { options: _, ...rest } = currentForProvider;
-              nextMap[normalizedProvider] = rest as ModelSelection;
+              nextMap[normalizedProvider] = buildStoredModelSelection({
+                provider: normalizedProvider,
+                model: currentForProvider.model,
+              });
             }
 
             // Handle sticky persistence
@@ -2328,19 +2375,21 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
               const stickyBase =
                 nextStickyMap[normalizedProvider] ??
                 base.modelSelectionByProvider[normalizedProvider] ??
-                ({
+                buildStoredModelSelection({
                   provider: normalizedProvider,
                   model: DEFAULT_MODEL_BY_PROVIDER[normalizedProvider],
-                } as ModelSelection);
+                });
               if (providerOpts) {
-                nextStickyMap[normalizedProvider] = {
-                  ...stickyBase,
+                nextStickyMap[normalizedProvider] = buildStoredModelSelection({
                   provider: normalizedProvider,
+                  model: stickyBase.model,
                   options: providerOpts,
-                };
+                });
               } else if (stickyBase.options) {
-                const { options: _, ...rest } = stickyBase;
-                nextStickyMap[normalizedProvider] = rest as ModelSelection;
+                nextStickyMap[normalizedProvider] = buildStoredModelSelection({
+                  provider: normalizedProvider,
+                  model: stickyBase.model,
+                });
               }
               nextStickyActiveProvider = base.activeProvider ?? normalizedProvider;
             }

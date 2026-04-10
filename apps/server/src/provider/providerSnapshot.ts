@@ -2,6 +2,7 @@ import type {
   ModelCapabilities,
   ServerProvider,
   ServerProviderAuth,
+  ServerProviderConnection,
   ServerProviderModel,
   ServerProviderState,
 } from "@t3tools/contracts";
@@ -132,6 +133,7 @@ export function buildServerProvider(input: {
   checkedAt: string;
   models: ReadonlyArray<ServerProviderModel>;
   probe: ProviderProbeResult;
+  connections?: ReadonlyArray<ServerProviderConnection>;
 }): ServerProvider {
   return {
     provider: input.provider,
@@ -143,6 +145,7 @@ export function buildServerProvider(input: {
     checkedAt: input.checkedAt,
     ...(input.probe.message ? { message: input.probe.message } : {}),
     models: input.models,
+    ...(input.connections ? { connections: [...input.connections] } : {}),
   };
 }
 

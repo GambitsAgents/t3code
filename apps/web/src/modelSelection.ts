@@ -1,6 +1,7 @@
 import {
   DEFAULT_GIT_TEXT_GENERATION_MODEL_BY_PROVIDER,
   type ModelSelection,
+  type ProviderModelOptions,
   type ProviderKind,
   type ServerProvider,
 } from "@t3tools/contracts";
@@ -45,9 +46,67 @@ const PROVIDER_CUSTOM_MODEL_CONFIG: Record<ProviderKind, ProviderCustomModelConf
     placeholder: "your-claude-model-slug",
     example: "claude-sonnet-5-0",
   },
+  ollama: {
+    provider: "ollama",
+    title: "Ollama",
+    description: "Save additional Ollama model slugs for the picker and `/model` command.",
+    placeholder: "your-ollama-model-tag",
+    example: "qwen3:14b",
+  },
 };
 
 export const MODEL_PROVIDER_SETTINGS = Object.values(PROVIDER_CUSTOM_MODEL_CONFIG);
+
+export function getDefaultOllamaConnectionId(settings: UnifiedSettings): string | undefined {
+  const defaultConnection =
+    settings.providers.ollama.connections.find((connection) => connection.isDefault) ??
+    settings.providers.ollama.connections[0];
+  return defaultConnection?.id;
+}
+
+function getProviderCustomModels(
+  settings: UnifiedSettings,
+  provider: ProviderKind,
+): ReadonlyArray<string> {
+  if (provider !== "ollama") {
+    return settings.providers[provider].customModels;
+  }
+  const defaultConnectionId = getDefaultOllamaConnectionId(settings);
+  return (
+    settings.providers.ollama.connections.find(
+      (connection) => connection.id === defaultConnectionId,
+    )?.customModels ?? []
+  );
+}
+
+export function buildModelSelection(input: {
+  provider: ProviderKind;
+  model: string;
+  settings: UnifiedSettings;
+  options?: ProviderModelOptions[ProviderKind] | undefined;
+}): ModelSelection {
+  const { model, provider, settings } = input;
+
+  switch (provider) {
+    case "codex": {
+      const options = input.options as ProviderModelOptions["codex"] | undefined;
+      return options ? { provider, model, options } : { provider, model };
+    }
+    case "claudeAgent": {
+      const options = input.options as ProviderModelOptions["claudeAgent"] | undefined;
+      return options ? { provider, model, options } : { provider, model };
+    }
+    case "ollama": {
+      const options =
+        (input.options as ProviderModelOptions["ollama"] | undefined) ??
+        (() => {
+          const connectionId = getDefaultOllamaConnectionId(settings);
+          return connectionId ? { connectionId } : undefined;
+        })();
+      return options ? { provider, model, options } : { provider, model };
+    }
+  }
+}
 
 export function normalizeCustomModelSlugs(
   models: Iterable<string | null | undefined>,
@@ -99,7 +158,7 @@ export function getAppModelOptions(
       .map((model) => model.slug),
   );
 
-  const customModels = settings.providers[provider].customModels;
+  const customModels = getProviderCustomModels(settings, provider);
   for (const slug of normalizeCustomModelSlugs(customModels, builtInModelSlugs, provider)) {
     if (seen.has(slug)) {
       continue;
@@ -165,6 +224,12 @@ export function getCustomModelOptionsByProvider(
       "claudeAgent",
       selectedProvider === "claudeAgent" ? selectedModel : undefined,
     ),
+    ollama: getAppModelOptions(
+      settings,
+      providers,
+      "ollama",
+      selectedProvider === "ollama" ? selectedModel : undefined,
+    ),
   };
 }
 
@@ -192,9 +257,10 @@ export function resolveAppModelSelectionState(
     },
   });
 
-  return {
+  return buildModelSelection({
     provider,
     model,
-    ...(modelOptionsForDispatch ? { options: modelOptionsForDispatch } : {}),
-  };
+    settings,
+    options: modelOptionsForDispatch,
+  });
 }

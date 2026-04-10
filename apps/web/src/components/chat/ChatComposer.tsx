@@ -100,6 +100,7 @@ import type { SessionPhase, Thread } from "../../types";
 import type { PendingUserInputDraftAnswer } from "../../pendingUserInput";
 import type { PendingApproval, PendingUserInput } from "../../session-logic";
 import { deriveLatestContextWindowSnapshot } from "../../lib/contextWindow";
+import { buildModelSelection } from "../../modelSelection";
 
 const IMAGE_SIZE_LIMIT_LABEL = `${Math.round(PROVIDER_SEND_TURN_MAX_IMAGE_BYTES / (1024 * 1024))}MB`;
 
@@ -576,12 +577,14 @@ export const ChatComposer = memo(
     const selectedPromptEffort = composerProviderState.promptEffort;
     const selectedModelOptionsForDispatch = composerProviderState.modelOptionsForDispatch;
     const selectedModelSelection = useMemo<ModelSelection>(
-      () => ({
-        provider: selectedProvider,
-        model: selectedModel,
-        ...(selectedModelOptionsForDispatch ? { options: selectedModelOptionsForDispatch } : {}),
-      }),
-      [selectedModel, selectedModelOptionsForDispatch, selectedProvider],
+      () =>
+        buildModelSelection({
+          provider: selectedProvider,
+          model: selectedModel,
+          settings,
+          options: selectedModelOptionsForDispatch,
+        }),
+      [selectedModel, selectedModelOptionsForDispatch, selectedProvider, settings],
     );
     const selectedModelForPicker = selectedModel;
     const modelOptionsByProvider = useMemo<
@@ -591,6 +594,7 @@ export const ChatComposer = memo(
         codex: providerStatuses.find((provider) => provider.provider === "codex")?.models ?? [],
         claudeAgent:
           providerStatuses.find((provider) => provider.provider === "claudeAgent")?.models ?? [],
+        ollama: providerStatuses.find((provider) => provider.provider === "ollama")?.models ?? [],
       }),
       [providerStatuses],
     );

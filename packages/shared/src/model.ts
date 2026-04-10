@@ -6,6 +6,7 @@ import {
   type CodexModelOptions,
   type ModelCapabilities,
   type ModelSelection,
+  type OllamaModelOptions,
   type ProviderKind,
 } from "@t3tools/contracts";
 
@@ -115,6 +116,13 @@ export function normalizeClaudeModelOptionsWithCapabilities(
     ...(contextWindow !== undefined ? { contextWindow } : {}),
   };
   return Object.keys(nextOptions).length > 0 ? nextOptions : undefined;
+}
+
+export function normalizeOllamaModelOptions(
+  modelOptions: OllamaModelOptions | null | undefined,
+): OllamaModelOptions | undefined {
+  const connectionId = trimOrNull(modelOptions?.connectionId);
+  return connectionId ? { connectionId } : undefined;
 }
 
 export function isClaudeUltrathinkPrompt(text: string | null | undefined): boolean {

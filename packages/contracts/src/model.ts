@@ -1,6 +1,6 @@
 import { Schema } from "effect";
 import { TrimmedNonEmptyString } from "./baseSchemas";
-import type { ProviderKind } from "./orchestration";
+import type { ProviderKind as OrchestrationProviderKind } from "./orchestration";
 
 export const CODEX_REASONING_EFFORT_OPTIONS = ["xhigh", "high", "medium", "low"] as const;
 export type CodexReasoningEffort = (typeof CODEX_REASONING_EFFORT_OPTIONS)[number];
@@ -22,9 +22,18 @@ export const ClaudeModelOptions = Schema.Struct({
 });
 export type ClaudeModelOptions = typeof ClaudeModelOptions.Type;
 
+export const OllamaConnectionId = TrimmedNonEmptyString;
+export type OllamaConnectionId = typeof OllamaConnectionId.Type;
+
+export const OllamaModelOptions = Schema.Struct({
+  connectionId: OllamaConnectionId,
+});
+export type OllamaModelOptions = typeof OllamaModelOptions.Type;
+
 export const ProviderModelOptions = Schema.Struct({
   codex: Schema.optional(CodexModelOptions),
   claudeAgent: Schema.optional(ClaudeModelOptions),
+  ollama: Schema.optional(OllamaModelOptions),
 });
 export type ProviderModelOptions = typeof ProviderModelOptions.Type;
 
@@ -51,20 +60,28 @@ export const ModelCapabilities = Schema.Struct({
 });
 export type ModelCapabilities = typeof ModelCapabilities.Type;
 
-export const DEFAULT_MODEL_BY_PROVIDER: Record<ProviderKind, string> = {
+export const DEFAULT_MODEL_BY_PROVIDER: Record<OrchestrationProviderKind, string> = {
   codex: "gpt-5.4",
   claudeAgent: "claude-sonnet-4-6",
+  ollama: "llama3",
 };
 
 export const DEFAULT_MODEL = DEFAULT_MODEL_BY_PROVIDER.codex;
 
 /** Per-provider text generation model defaults. */
-export const DEFAULT_GIT_TEXT_GENERATION_MODEL_BY_PROVIDER: Record<ProviderKind, string> = {
+export const DEFAULT_GIT_TEXT_GENERATION_MODEL_BY_PROVIDER: Record<
+  OrchestrationProviderKind,
+  string
+> = {
   codex: "gpt-5.4-mini",
   claudeAgent: "claude-haiku-4-5",
+  ollama: "llama3",
 };
 
-export const MODEL_SLUG_ALIASES_BY_PROVIDER: Record<ProviderKind, Record<string, string>> = {
+export const MODEL_SLUG_ALIASES_BY_PROVIDER: Record<
+  OrchestrationProviderKind,
+  Record<string, string>
+> = {
   codex: {
     "gpt-5-codex": "gpt-5.4",
     "5.4": "gpt-5.4",
@@ -87,11 +104,13 @@ export const MODEL_SLUG_ALIASES_BY_PROVIDER: Record<ProviderKind, Record<string,
     "claude-haiku-4.5": "claude-haiku-4-5",
     "claude-haiku-4-5-20251001": "claude-haiku-4-5",
   },
+  ollama: {},
 };
 
 // ── Provider display names ────────────────────────────────────────────
 
-export const PROVIDER_DISPLAY_NAMES: Record<ProviderKind, string> = {
+export const PROVIDER_DISPLAY_NAMES: Record<OrchestrationProviderKind, string> = {
   codex: "Codex",
   claudeAgent: "Claude",
+  ollama: "Ollama",
 };

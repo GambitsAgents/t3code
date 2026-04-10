@@ -42,6 +42,7 @@ import {
 } from "../../lib/desktopUpdateReactQuery";
 import {
   MAX_CUSTOM_MODEL_LENGTH,
+  buildModelSelection,
   getCustomModelOptionsByProvider,
   resolveAppModelSelectionState,
 } from "../../modelSelection";
@@ -101,11 +102,12 @@ const TIMESTAMP_FORMAT_LABELS = {
 type InstallProviderSettings = {
   provider: ProviderKind;
   title: string;
-  binaryPlaceholder: string;
-  binaryDescription: ReactNode;
+  binaryPlaceholder?: string;
+  binaryDescription?: ReactNode;
   homePathKey?: "codexHomePath";
   homePlaceholder?: string;
   homeDescription?: ReactNode;
+  supportsCustomModels: boolean;
 };
 
 const PROVIDER_SETTINGS: readonly InstallProviderSettings[] = [
@@ -117,12 +119,19 @@ const PROVIDER_SETTINGS: readonly InstallProviderSettings[] = [
     homePathKey: "codexHomePath",
     homePlaceholder: "CODEX_HOME",
     homeDescription: "Optional custom Codex home and config directory.",
+    supportsCustomModels: true,
   },
   {
     provider: "claudeAgent",
     title: "Claude",
     binaryPlaceholder: "Claude binary path",
     binaryDescription: "Path to the Claude binary",
+    supportsCustomModels: true,
+  },
+  {
+    provider: "ollama",
+    title: "Ollama",
+    supportsCustomModels: false,
   },
 ] as const;
 
@@ -140,6 +149,10 @@ const PROVIDER_STATUS_STYLES = {
     dot: "bg-warning",
   },
 } as const;
+
+function isCustomModelProvider(provider: ProviderKind): provider is "codex" | "claudeAgent" {
+  return provider === "codex" || provider === "claudeAgent";
+}
 
 function getProviderSummary(provider: ServerProvider | undefined) {
   if (!provider) {
@@ -442,19 +455,20 @@ export function GeneralSettingsPanel() {
         DEFAULT_UNIFIED_SETTINGS.providers.claudeAgent.binaryPath ||
       settings.providers.claudeAgent.customModels.length > 0,
     ),
+    ollama: Boolean(settings.providers.ollama.connections.length > 1),
   });
   const [customModelInputByProvider, setCustomModelInputByProvider] = useState<
-    Record<ProviderKind, string>
+    Record<"codex" | "claudeAgent", string>
   >({
     codex: "",
     claudeAgent: "",
   });
   const [customModelErrorByProvider, setCustomModelErrorByProvider] = useState<
-    Partial<Record<ProviderKind, string | null>>
+    Partial<Record<"codex" | "claudeAgent", string | null>>
   >({});
   const [isRefreshingProviders, setIsRefreshingProviders] = useState(false);
   const refreshingRef = useRef(false);
-  const modelListRefs = useRef<Partial<Record<ProviderKind, HTMLDivElement | null>>>({});
+  const modelListRefs = useRef<Partial<Record<"codex" | "claudeAgent", HTMLDivElement | null>>>({});
   const refreshProviders = useCallback(() => {
     if (refreshingRef.current) return;
     refreshingRef.current = true;
@@ -548,7 +562,7 @@ export function GeneralSettingsPanel() {
   const isOpeningLogsDirectory = openingPathByTarget.logsDirectory;
 
   const addCustomModel = useCallback(
-    (provider: ProviderKind) => {
+    (provider: "codex" | "claudeAgent") => {
       const customModelInput = customModelInputByProvider[provider];
       const customModels = settings.providers[provider].customModels;
       const normalized = normalizeModelSlug(customModelInput, provider);
@@ -618,7 +632,7 @@ export function GeneralSettingsPanel() {
   );
 
   const removeCustomModel = useCallback(
-    (provider: ProviderKind, slug: string) => {
+    (provider: "codex" | "claudeAgent", slug: string) => {
       updateSettings({
         providers: {
           ...settings.providers,
@@ -648,12 +662,14 @@ export function GeneralSettingsPanel() {
     const summary = getProviderSummary(liveProvider);
     const models: ReadonlyArray<ServerProviderModel> =
       liveProvider?.models ??
-      providerConfig.customModels.map((slug) => ({
-        slug,
-        name: slug,
-        isCustom: true,
-        capabilities: null,
-      }));
+      ("customModels" in providerConfig
+        ? providerConfig.customModels.map((slug) => ({
+            slug,
+            name: slug,
+            isCustom: true,
+            capabilities: null,
+          }))
+        : []);
 
     return {
       provider: providerSettings.provider,
@@ -663,11 +679,13 @@ export function GeneralSettingsPanel() {
       homePathKey: providerSettings.homePathKey,
       homePlaceholder: providerSettings.homePlaceholder,
       homeDescription: providerSettings.homeDescription,
-      binaryPathValue: providerConfig.binaryPath,
+      supportsCustomModels: providerSettings.supportsCustomModels,
+      binaryPathValue: "binaryPath" in providerConfig ? providerConfig.binaryPath : null,
       isDirty: !Equal.equals(providerConfig, defaultProviderConfig),
       liveProvider,
       models,
       providerConfig,
+      connections: liveProvider?.connections ?? [],
       statusStyle: PROVIDER_STATUS_STYLES[statusKey],
       summary,
       versionLabel: getProviderVersionLabel(liveProvider?.version),
@@ -960,11 +978,12 @@ export function GeneralSettingsPanel() {
                     textGenerationModelSelection: resolveAppModelSelectionState(
                       {
                         ...settings,
-                        textGenerationModelSelection: {
+                        textGenerationModelSelection: buildModelSelection({
                           provider: textGenProvider,
                           model: textGenModel,
-                          ...(nextOptions ? { options: nextOptions } : {}),
-                        },
+                          settings,
+                          options: nextOptions,
+                        }),
                       },
                       serverProviders,
                     ),
@@ -1006,8 +1025,12 @@ export function GeneralSettingsPanel() {
         }
       >
         {providerCards.map((providerCard) => {
-          const customModelInput = customModelInputByProvider[providerCard.provider];
-          const customModelError = customModelErrorByProvider[providerCard.provider] ?? null;
+          const customModelInput = isCustomModelProvider(providerCard.provider)
+            ? customModelInputByProvider[providerCard.provider]
+            : "";
+          const customModelError = isCustomModelProvider(providerCard.provider)
+            ? (customModelErrorByProvider[providerCard.provider] ?? null)
+            : null;
           const providerDisplayName =
             PROVIDER_DISPLAY_NAMES[providerCard.provider] ?? providerCard.title;
 
@@ -1111,37 +1134,41 @@ export function GeneralSettingsPanel() {
               >
                 <CollapsibleContent>
                   <div className="space-y-0">
-                    <div className="border-t border-border/60 px-4 py-3 sm:px-5">
-                      <label
-                        htmlFor={`provider-install-${providerCard.provider}-binary-path`}
-                        className="block"
-                      >
-                        <span className="text-xs font-medium text-foreground">
-                          {providerDisplayName} binary path
-                        </span>
-                        <Input
-                          id={`provider-install-${providerCard.provider}-binary-path`}
-                          className="mt-1.5"
-                          value={providerCard.binaryPathValue}
-                          onChange={(event) =>
-                            updateSettings({
-                              providers: {
-                                ...settings.providers,
-                                [providerCard.provider]: {
-                                  ...settings.providers[providerCard.provider],
-                                  binaryPath: event.target.value,
+                    {providerCard.binaryPathValue !== null ? (
+                      <div className="border-t border-border/60 px-4 py-3 sm:px-5">
+                        <label
+                          htmlFor={`provider-install-${providerCard.provider}-binary-path`}
+                          className="block"
+                        >
+                          <span className="text-xs font-medium text-foreground">
+                            {providerDisplayName} binary path
+                          </span>
+                          <Input
+                            id={`provider-install-${providerCard.provider}-binary-path`}
+                            className="mt-1.5"
+                            value={providerCard.binaryPathValue}
+                            onChange={(event) =>
+                              updateSettings({
+                                providers: {
+                                  ...settings.providers,
+                                  [providerCard.provider]: {
+                                    ...settings.providers[providerCard.provider],
+                                    binaryPath: event.target.value,
+                                  },
                                 },
-                              },
-                            })
-                          }
-                          placeholder={providerCard.binaryPlaceholder}
-                          spellCheck={false}
-                        />
-                        <span className="mt-1 block text-xs text-muted-foreground">
-                          {providerCard.binaryDescription}
-                        </span>
-                      </label>
-                    </div>
+                              })
+                            }
+                            placeholder={providerCard.binaryPlaceholder}
+                            spellCheck={false}
+                          />
+                          {providerCard.binaryDescription ? (
+                            <span className="mt-1 block text-xs text-muted-foreground">
+                              {providerCard.binaryDescription}
+                            </span>
+                          ) : null}
+                        </label>
+                      </div>
+                    ) : null}
 
                     {providerCard.homePathKey ? (
                       <div className="border-t border-border/60 px-4 py-3 sm:px-5">
@@ -1179,6 +1206,55 @@ export function GeneralSettingsPanel() {
                       </div>
                     ) : null}
 
+                    {providerCard.provider === "ollama" ? (
+                      <div className="border-t border-border/60 px-4 py-3 sm:px-5">
+                        <div className="text-xs font-medium text-foreground">Connections</div>
+                        <div className="mt-1 text-xs text-muted-foreground">
+                          {providerCard.connections.length} configured connection
+                          {providerCard.connections.length === 1 ? "" : "s"}.
+                        </div>
+                        <div className="mt-2 space-y-2">
+                          {providerCard.connections.length > 0 ? (
+                            providerCard.connections.map((connection) => (
+                              <div
+                                key={connection.id}
+                                className="rounded-md border border-border/60 px-3 py-2"
+                              >
+                                <div className="flex items-center gap-2">
+                                  <span
+                                    className={cn(
+                                      "size-2 shrink-0 rounded-full",
+                                      PROVIDER_STATUS_STYLES[connection.status].dot,
+                                    )}
+                                  />
+                                  <span className="text-xs font-medium text-foreground">
+                                    {connection.name}
+                                  </span>
+                                  {connection.isDefault ? (
+                                    <span className="text-[10px] text-muted-foreground">
+                                      default
+                                    </span>
+                                  ) : null}
+                                </div>
+                                <code className="mt-1 block text-[11px] text-muted-foreground">
+                                  {connection.baseUrl}
+                                </code>
+                                {connection.message ? (
+                                  <div className="mt-1 text-[11px] text-muted-foreground">
+                                    {connection.message}
+                                  </div>
+                                ) : null}
+                              </div>
+                            ))
+                          ) : (
+                            <div className="text-xs text-muted-foreground">
+                              No Ollama connections reported yet.
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    ) : null}
+
                     <div className="border-t border-border/60 px-4 py-3 sm:px-5">
                       <div className="text-xs font-medium text-foreground">Models</div>
                       <div className="mt-1 text-xs text-muted-foreground">
@@ -1187,7 +1263,12 @@ export function GeneralSettingsPanel() {
                       </div>
                       <div
                         ref={(el) => {
-                          modelListRefs.current[providerCard.provider] = el;
+                          if (
+                            providerCard.provider === "codex" ||
+                            providerCard.provider === "claudeAgent"
+                          ) {
+                            modelListRefs.current[providerCard.provider] = el;
+                          }
                         }}
                         className="mt-2 max-h-40 overflow-y-auto pb-1"
                       >
@@ -1249,16 +1330,20 @@ export function GeneralSettingsPanel() {
                               {model.isCustom ? (
                                 <div className="ml-auto flex shrink-0 items-center gap-1.5">
                                   <span className="text-[10px] text-muted-foreground">custom</span>
-                                  <button
-                                    type="button"
-                                    className="text-muted-foreground transition-colors hover:text-foreground"
-                                    aria-label={`Remove ${model.slug}`}
-                                    onClick={() =>
-                                      removeCustomModel(providerCard.provider, model.slug)
-                                    }
-                                  >
-                                    <XIcon className="size-3" />
-                                  </button>
+                                  {providerCard.supportsCustomModels ? (
+                                    <button
+                                      type="button"
+                                      className="text-muted-foreground transition-colors hover:text-foreground"
+                                      aria-label={`Remove ${model.slug}`}
+                                      onClick={() =>
+                                        isCustomModelProvider(providerCard.provider)
+                                          ? removeCustomModel(providerCard.provider, model.slug)
+                                          : undefined
+                                      }
+                                    >
+                                      <XIcon className="size-3" />
+                                    </button>
+                                  ) : null}
                                 </div>
                               ) : null}
                             </div>
@@ -1266,47 +1351,59 @@ export function GeneralSettingsPanel() {
                         })}
                       </div>
 
-                      <div className="mt-3 flex flex-col gap-2 sm:flex-row">
-                        <Input
-                          id={`custom-model-${providerCard.provider}`}
-                          value={customModelInput}
-                          onChange={(event) => {
-                            const value = event.target.value;
-                            setCustomModelInputByProvider((existing) => ({
-                              ...existing,
-                              [providerCard.provider]: value,
-                            }));
-                            if (customModelError) {
-                              setCustomModelErrorByProvider((existing) => ({
-                                ...existing,
-                                [providerCard.provider]: null,
-                              }));
-                            }
-                          }}
-                          onKeyDown={(event) => {
-                            if (event.key !== "Enter") return;
-                            event.preventDefault();
-                            addCustomModel(providerCard.provider);
-                          }}
-                          placeholder={
-                            providerCard.provider === "codex"
-                              ? "gpt-6.7-codex-ultra-preview"
-                              : "claude-sonnet-5-0"
-                          }
-                          spellCheck={false}
-                        />
-                        <Button
-                          className="shrink-0"
-                          variant="outline"
-                          onClick={() => addCustomModel(providerCard.provider)}
-                        >
-                          <PlusIcon className="size-3.5" />
-                          Add
-                        </Button>
-                      </div>
+                      {providerCard.supportsCustomModels ? (
+                        <>
+                          <div className="mt-3 flex flex-col gap-2 sm:flex-row">
+                            <Input
+                              id={`custom-model-${providerCard.provider}`}
+                              value={customModelInput}
+                              onChange={(event) => {
+                                const value = event.target.value;
+                                if (isCustomModelProvider(providerCard.provider)) {
+                                  setCustomModelInputByProvider((existing) => ({
+                                    ...existing,
+                                    [providerCard.provider]: value,
+                                  }));
+                                  if (customModelError) {
+                                    setCustomModelErrorByProvider((existing) => ({
+                                      ...existing,
+                                      [providerCard.provider]: null,
+                                    }));
+                                  }
+                                }
+                              }}
+                              onKeyDown={(event) => {
+                                if (event.key !== "Enter") return;
+                                event.preventDefault();
+                                if (isCustomModelProvider(providerCard.provider)) {
+                                  addCustomModel(providerCard.provider);
+                                }
+                              }}
+                              placeholder={
+                                providerCard.provider === "codex"
+                                  ? "gpt-6.7-codex-ultra-preview"
+                                  : "claude-sonnet-5-0"
+                              }
+                              spellCheck={false}
+                            />
+                            <Button
+                              className="shrink-0"
+                              variant="outline"
+                              onClick={() => {
+                                if (isCustomModelProvider(providerCard.provider)) {
+                                  addCustomModel(providerCard.provider);
+                                }
+                              }}
+                            >
+                              <PlusIcon className="size-3.5" />
+                              Add
+                            </Button>
+                          </div>
 
-                      {customModelError ? (
-                        <p className="mt-2 text-xs text-destructive">{customModelError}</p>
+                          {customModelError ? (
+                            <p className="mt-2 text-xs text-destructive">{customModelError}</p>
+                          ) : null}
+                        </>
                       ) : null}
                     </div>
                   </div>

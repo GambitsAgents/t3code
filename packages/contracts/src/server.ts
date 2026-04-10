@@ -58,6 +58,24 @@ export const ServerProviderModel = Schema.Struct({
 });
 export type ServerProviderModel = typeof ServerProviderModel.Type;
 
+export const ServerProviderConnectionAuthMode = Schema.Literals(["none", "bearer"]);
+export type ServerProviderConnectionAuthMode = typeof ServerProviderConnectionAuthMode.Type;
+
+export const ServerProviderConnection = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  name: TrimmedNonEmptyString,
+  baseUrl: TrimmedNonEmptyString,
+  authMode: ServerProviderConnectionAuthMode,
+  isDefault: Schema.Boolean,
+  version: Schema.NullOr(TrimmedNonEmptyString),
+  status: ServerProviderState,
+  auth: ServerProviderAuth,
+  checkedAt: IsoDateTime,
+  message: Schema.optional(TrimmedNonEmptyString),
+  models: Schema.Array(ServerProviderModel),
+});
+export type ServerProviderConnection = typeof ServerProviderConnection.Type;
+
 export const ServerProvider = Schema.Struct({
   provider: ProviderKind,
   enabled: Schema.Boolean,
@@ -68,6 +86,7 @@ export const ServerProvider = Schema.Struct({
   checkedAt: IsoDateTime,
   message: Schema.optional(TrimmedNonEmptyString),
   models: Schema.Array(ServerProviderModel),
+  connections: Schema.optional(Schema.Array(ServerProviderConnection)),
 });
 export type ServerProvider = typeof ServerProvider.Type;
 
