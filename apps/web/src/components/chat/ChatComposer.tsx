@@ -835,10 +835,16 @@ export const ChatComposer = memo(
       [composerDraftTarget, promptRef, scheduleComposerFocus, setComposerDraftPrompt],
     );
 
+    const selectedProviderSnapshot = providerStatuses.find(
+      (provider) => provider.provider === selectedProvider,
+    );
+
     const providerTraitsMenuContent = renderProviderTraitsMenuContent({
       provider: selectedProvider,
       ...(routeKind === "server" ? { threadRef: routeThreadRef } : {}),
       ...(routeKind === "draft" && draftId ? { draftId } : {}),
+      ...(selectedProviderSnapshot ? { providerSnapshot: selectedProviderSnapshot } : {}),
+      settings,
       model: selectedModel,
       models: selectedProviderModels,
       modelOptions: composerModelOptions?.[selectedProvider],
@@ -849,6 +855,8 @@ export const ChatComposer = memo(
       provider: selectedProvider,
       ...(routeKind === "server" ? { threadRef: routeThreadRef } : {}),
       ...(routeKind === "draft" && draftId ? { draftId } : {}),
+      ...(selectedProviderSnapshot ? { providerSnapshot: selectedProviderSnapshot } : {}),
+      settings,
       model: selectedModel,
       models: selectedProviderModels,
       modelOptions: composerModelOptions?.[selectedProvider],

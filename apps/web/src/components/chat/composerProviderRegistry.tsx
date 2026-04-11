@@ -2,11 +2,13 @@ import {
   type ProviderKind,
   type ProviderModelOptions,
   type ScopedThreadRef,
+  type ServerProvider,
   type ServerProviderModel,
 } from "@t3tools/contracts";
 import { isClaudeUltrathinkPrompt, resolveEffort } from "@t3tools/shared/model";
 import type { ReactNode } from "react";
 import type { DraftId } from "../../composerDraftStore";
+import { useComposerDraftStore } from "../../composerDraftStore";
 import { getProviderModelCapabilities } from "../../providerModels";
 import { TraitsMenuContent, TraitsPicker } from "./TraitsPicker";
 import {
@@ -14,6 +16,9 @@ import {
   normalizeCodexModelOptionsWithCapabilities,
   normalizeOllamaModelOptions,
 } from "@t3tools/shared/model";
+import type { UnifiedSettings } from "@t3tools/contracts/settings";
+import { getOllamaConnectionOptions, resolveOllamaConnectionId } from "../../ollamaConnections";
+import { OllamaConnectionPicker } from "./OllamaConnectionPicker";
 
 export type ComposerProviderStateInput = {
   provider: ProviderKind;
@@ -22,6 +27,36 @@ export type ComposerProviderStateInput = {
   prompt: string;
   modelOptions: ProviderModelOptions | null | undefined;
 };
+
+function OllamaTraitsPicker(props: {
+  threadRef?: ScopedThreadRef;
+  draftId?: DraftId;
+  providerSnapshot?: ServerProvider;
+  settings: UnifiedSettings;
+  modelOptions: ProviderModelOptions["ollama"] | undefined;
+}) {
+  const setProviderModelOptions = useComposerDraftStore((store) => store.setProviderModelOptions);
+  const target = props.threadRef ?? props.draftId;
+  if (!target) {
+    return null;
+  }
+
+  return (
+    <OllamaConnectionPicker
+      connections={getOllamaConnectionOptions({
+        settings: props.settings,
+        provider: props.providerSnapshot,
+      })}
+      selectedConnectionId={resolveOllamaConnectionId(
+        props.settings,
+        props.modelOptions?.connectionId,
+      )}
+      onConnectionChange={(connectionId) => {
+        setProviderModelOptions(target, "ollama", { connectionId }, { persistSticky: true });
+      }}
+    />
+  );
+}
 
 export type ComposerProviderState = {
   provider: ProviderKind;
@@ -37,6 +72,8 @@ type ProviderRegistryEntry = {
   renderTraitsMenuContent: (input: {
     threadRef?: ScopedThreadRef;
     draftId?: DraftId;
+    providerSnapshot?: ServerProvider;
+    settings: UnifiedSettings;
     model: string;
     models: ReadonlyArray<ServerProviderModel>;
     modelOptions: ProviderModelOptions[ProviderKind] | undefined;
@@ -46,6 +83,8 @@ type ProviderRegistryEntry = {
   renderTraitsPicker: (input: {
     threadRef?: ScopedThreadRef;
     draftId?: DraftId;
+    providerSnapshot?: ServerProvider;
+    settings: UnifiedSettings;
     model: string;
     models: ReadonlyArray<ServerProviderModel>;
     modelOptions: ProviderModelOptions[ProviderKind] | undefined;
@@ -110,6 +149,8 @@ const composerProviderRegistry: Record<ProviderKind, ProviderRegistryEntry> = {
     renderTraitsMenuContent: ({
       threadRef,
       draftId,
+      settings: _settings,
+      providerSnapshot: _providerSnapshot,
       model,
       models,
       modelOptions,
@@ -131,6 +172,8 @@ const composerProviderRegistry: Record<ProviderKind, ProviderRegistryEntry> = {
     renderTraitsPicker: ({
       threadRef,
       draftId,
+      settings: _settings,
+      providerSnapshot: _providerSnapshot,
       model,
       models,
       modelOptions,
@@ -155,6 +198,8 @@ const composerProviderRegistry: Record<ProviderKind, ProviderRegistryEntry> = {
     renderTraitsMenuContent: ({
       threadRef,
       draftId,
+      settings: _settings,
+      providerSnapshot: _providerSnapshot,
       model,
       models,
       modelOptions,
@@ -176,6 +221,8 @@ const composerProviderRegistry: Record<ProviderKind, ProviderRegistryEntry> = {
     renderTraitsPicker: ({
       threadRef,
       draftId,
+      settings: _settings,
+      providerSnapshot: _providerSnapshot,
       model,
       models,
       modelOptions,
@@ -197,8 +244,24 @@ const composerProviderRegistry: Record<ProviderKind, ProviderRegistryEntry> = {
   },
   ollama: {
     getState: (input) => getProviderStateFromCapabilities(input),
-    renderTraitsMenuContent: () => null,
-    renderTraitsPicker: () => null,
+    renderTraitsMenuContent: ({ threadRef, draftId, providerSnapshot, settings, modelOptions }) => (
+      <OllamaTraitsPicker
+        {...(threadRef ? { threadRef } : {})}
+        {...(draftId ? { draftId } : {})}
+        {...(providerSnapshot ? { providerSnapshot } : {})}
+        settings={settings}
+        modelOptions={modelOptions as ProviderModelOptions["ollama"] | undefined}
+      />
+    ),
+    renderTraitsPicker: ({ threadRef, draftId, providerSnapshot, settings, modelOptions }) => (
+      <OllamaTraitsPicker
+        {...(threadRef ? { threadRef } : {})}
+        {...(draftId ? { draftId } : {})}
+        {...(providerSnapshot ? { providerSnapshot } : {})}
+        settings={settings}
+        modelOptions={modelOptions as ProviderModelOptions["ollama"] | undefined}
+      />
+    ),
   },
 };
 
@@ -210,6 +273,8 @@ export function renderProviderTraitsMenuContent(input: {
   provider: ProviderKind;
   threadRef?: ScopedThreadRef;
   draftId?: DraftId;
+  providerSnapshot?: ServerProvider;
+  settings: UnifiedSettings;
   model: string;
   models: ReadonlyArray<ServerProviderModel>;
   modelOptions: ProviderModelOptions[ProviderKind] | undefined;
@@ -219,6 +284,8 @@ export function renderProviderTraitsMenuContent(input: {
   return composerProviderRegistry[input.provider].renderTraitsMenuContent({
     ...(input.threadRef ? { threadRef: input.threadRef } : {}),
     ...(input.draftId ? { draftId: input.draftId } : {}),
+    ...(input.providerSnapshot ? { providerSnapshot: input.providerSnapshot } : {}),
+    settings: input.settings,
     model: input.model,
     models: input.models,
     modelOptions: input.modelOptions,
@@ -231,6 +298,8 @@ export function renderProviderTraitsPicker(input: {
   provider: ProviderKind;
   threadRef?: ScopedThreadRef;
   draftId?: DraftId;
+  providerSnapshot?: ServerProvider;
+  settings: UnifiedSettings;
   model: string;
   models: ReadonlyArray<ServerProviderModel>;
   modelOptions: ProviderModelOptions[ProviderKind] | undefined;
@@ -240,6 +309,8 @@ export function renderProviderTraitsPicker(input: {
   return composerProviderRegistry[input.provider].renderTraitsPicker({
     ...(input.threadRef ? { threadRef: input.threadRef } : {}),
     ...(input.draftId ? { draftId: input.draftId } : {}),
+    ...(input.providerSnapshot ? { providerSnapshot: input.providerSnapshot } : {}),
+    settings: input.settings,
     model: input.model,
     models: input.models,
     modelOptions: input.modelOptions,

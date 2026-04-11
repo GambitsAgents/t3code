@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ServerProviderModel } from "@t3tools/contracts";
+import { DEFAULT_UNIFIED_SETTINGS } from "@t3tools/contracts/settings";
 import {
   getComposerProviderState,
   renderProviderTraitsMenuContent,
@@ -107,6 +108,15 @@ const CLAUDE_MODELS_WITH_CONTEXT_WINDOW: ReadonlyArray<ServerProviderModel> = [
       contextWindowOptions: [],
       promptInjectedEffortLevels: [],
     },
+  },
+];
+
+const OLLAMA_MODELS: ReadonlyArray<ServerProviderModel> = [
+  {
+    slug: "qwen3:14b",
+    name: "qwen3:14b",
+    isCustom: false,
+    capabilities: null,
   },
 ];
 
@@ -420,6 +430,28 @@ describe("getComposerProviderState", () => {
 
     expect(state.modelOptionsForDispatch).not.toHaveProperty("fastMode");
   });
+
+  it("preserves the selected Ollama connection id for dispatch", () => {
+    const state = getComposerProviderState({
+      provider: "ollama",
+      model: "qwen3:14b",
+      models: OLLAMA_MODELS,
+      prompt: "",
+      modelOptions: {
+        ollama: {
+          connectionId: "remote",
+        },
+      },
+    });
+
+    expect(state).toEqual({
+      provider: "ollama",
+      promptEffort: null,
+      modelOptionsForDispatch: {
+        connectionId: "remote",
+      },
+    });
+  });
 });
 
 describe("provider traits render guards", () => {
@@ -428,6 +460,7 @@ describe("provider traits render guards", () => {
       provider: "codex",
       model: "gpt-5.4",
       models: CODEX_MODELS,
+      settings: DEFAULT_UNIFIED_SETTINGS,
       modelOptions: undefined,
       prompt: "",
       onPromptChange: () => {},
@@ -441,6 +474,7 @@ describe("provider traits render guards", () => {
       provider: "claudeAgent",
       model: "claude-sonnet-4-6",
       models: CLAUDE_MODELS,
+      settings: DEFAULT_UNIFIED_SETTINGS,
       modelOptions: undefined,
       prompt: "",
       onPromptChange: () => {},

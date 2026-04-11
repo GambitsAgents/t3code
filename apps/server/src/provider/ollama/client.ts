@@ -87,7 +87,10 @@ export function resolveOllamaConnection(
 ): OllamaConnectionSettings | null {
   const normalizedId = connectionId?.trim();
   if (normalizedId) {
-    return settings.connections.find((connection) => connection.id === normalizedId) ?? null;
+    const directMatch = settings.connections.find((connection) => connection.id === normalizedId);
+    if (directMatch) {
+      return directMatch;
+    }
   }
   return (
     settings.connections.find((connection) => connection.isDefault) ??

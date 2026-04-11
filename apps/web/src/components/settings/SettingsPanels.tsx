@@ -18,7 +18,10 @@ import {
   type ServerProviderModel,
 } from "@t3tools/contracts";
 import { scopeThreadRef } from "@t3tools/client-runtime";
-import { DEFAULT_UNIFIED_SETTINGS } from "@t3tools/contracts/settings";
+import {
+  DEFAULT_UNIFIED_SETTINGS,
+  type OllamaConnectionSettings,
+} from "@t3tools/contracts/settings";
 import { normalizeModelSlug } from "@t3tools/shared/model";
 import { Equal } from "effect";
 import { APP_VERSION } from "../../branding";
@@ -30,6 +33,7 @@ import {
   resolveDesktopUpdateButtonAction,
 } from "../../components/desktopUpdate.logic";
 import { ProviderModelPicker } from "../chat/ProviderModelPicker";
+import { OllamaConnectionPicker } from "../chat/OllamaConnectionPicker";
 import { TraitsPicker } from "../chat/TraitsPicker";
 import { resolveAndPersistPreferredEditor } from "../../editorPreferences";
 import { isElectron } from "../../env";
@@ -46,6 +50,16 @@ import {
   getCustomModelOptionsByProvider,
   resolveAppModelSelectionState,
 } from "../../modelSelection";
+import {
+  createOllamaConnectionDraft,
+  getOllamaConnectionOptions,
+  parseOllamaCustomModelsInput,
+  removeOllamaConnection,
+  resolveOllamaConnectionId,
+  sanitizeOllamaConnection,
+  setDefaultOllamaConnection,
+  upsertOllamaConnection,
+} from "../../ollamaConnections";
 import { ensureLocalApi, readLocalApi } from "../../localApi";
 import { useShallow } from "zustand/react/shallow";
 import {
@@ -506,6 +520,10 @@ export function GeneralSettingsPanel() {
   const textGenProvider = textGenerationModelSelection.provider;
   const textGenModel = textGenerationModelSelection.model;
   const textGenModelOptions = textGenerationModelSelection.options;
+  const textGenOllamaOptions =
+    textGenProvider === "ollama"
+      ? (textGenModelOptions as { connectionId?: string } | undefined)
+      : undefined;
   const gitModelOptionsByProvider = getCustomModelOptionsByProvider(
     settings,
     serverProviders,
@@ -650,6 +668,69 @@ export function GeneralSettingsPanel() {
       }));
     },
     [settings, updateSettings],
+  );
+
+  const updateOllamaConnections = useCallback(
+    (connections: ReadonlyArray<OllamaConnectionSettings>) => {
+      updateSettings({
+        providers: {
+          ...settings.providers,
+          ollama: {
+            ...settings.providers.ollama,
+            connections: [...connections],
+          },
+        },
+      });
+    },
+    [settings.providers, updateSettings],
+  );
+
+  const patchOllamaConnection = useCallback(
+    (
+      connectionId: string,
+      patch:
+        | Partial<OllamaConnectionSettings>
+        | ((connection: OllamaConnectionSettings) => OllamaConnectionSettings),
+    ) => {
+      const existing = settings.providers.ollama.connections.find(
+        (connection) => connection.id === connectionId,
+      );
+      if (!existing) {
+        return;
+      }
+      const nextConnection =
+        typeof patch === "function" ? patch(existing) : { ...existing, ...patch };
+      const sanitized = sanitizeOllamaConnection(
+        nextConnection,
+        settings.providers.ollama.connections,
+      );
+      updateOllamaConnections(
+        upsertOllamaConnection(settings.providers.ollama.connections, sanitized),
+      );
+    },
+    [settings.providers.ollama.connections, updateOllamaConnections],
+  );
+
+  const addOllamaConnection = useCallback(() => {
+    updateOllamaConnections(
+      upsertOllamaConnection(
+        settings.providers.ollama.connections,
+        createOllamaConnectionDraft(settings.providers.ollama.connections),
+      ),
+    );
+    setOpenProviderDetails((existing) => ({
+      ...existing,
+      ollama: true,
+    }));
+  }, [settings.providers.ollama.connections, updateOllamaConnections]);
+
+  const removeOllamaConnectionById = useCallback(
+    (connectionId: string) => {
+      updateOllamaConnections(
+        removeOllamaConnection(settings.providers.ollama.connections, connectionId),
+      );
+    },
+    [settings.providers.ollama.connections, updateOllamaConnections],
   );
 
   const providerCards = PROVIDER_SETTINGS.map((providerSettings) => {
@@ -960,6 +1041,36 @@ export function GeneralSettingsPanel() {
                   });
                 }}
               />
+              {textGenProvider === "ollama" ? (
+                <OllamaConnectionPicker
+                  connections={getOllamaConnectionOptions({
+                    settings,
+                    provider: serverProviders.find((provider) => provider.provider === "ollama"),
+                  })}
+                  selectedConnectionId={resolveOllamaConnectionId(
+                    settings,
+                    textGenOllamaOptions?.connectionId,
+                  )}
+                  triggerVariant="outline"
+                  triggerClassName="min-w-0 max-w-none shrink-0 text-foreground/90 hover:text-foreground"
+                  onConnectionChange={(connectionId) => {
+                    updateSettings({
+                      textGenerationModelSelection: resolveAppModelSelectionState(
+                        {
+                          ...settings,
+                          textGenerationModelSelection: buildModelSelection({
+                            provider: "ollama",
+                            model: textGenModel,
+                            settings,
+                            options: { connectionId },
+                          }),
+                        },
+                        serverProviders,
+                      ),
+                    });
+                  }}
+                />
+              ) : null}
               <TraitsPicker
                 provider={textGenProvider}
                 models={
@@ -1208,49 +1319,238 @@ export function GeneralSettingsPanel() {
 
                     {providerCard.provider === "ollama" ? (
                       <div className="border-t border-border/60 px-4 py-3 sm:px-5">
-                        <div className="text-xs font-medium text-foreground">Connections</div>
-                        <div className="mt-1 text-xs text-muted-foreground">
-                          {providerCard.connections.length} configured connection
-                          {providerCard.connections.length === 1 ? "" : "s"}.
+                        <div className="flex items-center justify-between gap-3">
+                          <div>
+                            <div className="text-xs font-medium text-foreground">Connections</div>
+                            <div className="mt-1 text-xs text-muted-foreground">
+                              Configure local or remote Ollama hosts, auth, timeout, and saved
+                              custom model tags.
+                            </div>
+                          </div>
+                          <Button size="sm" variant="outline" onClick={addOllamaConnection}>
+                            <PlusIcon className="size-3.5" />
+                            Add connection
+                          </Button>
                         </div>
-                        <div className="mt-2 space-y-2">
-                          {providerCard.connections.length > 0 ? (
-                            providerCard.connections.map((connection) => (
+                        <div className="mt-3 space-y-3">
+                          {settings.providers.ollama.connections.map((connection) => {
+                            const liveConnection =
+                              providerCard.connections.find(
+                                (candidate) => candidate.id === connection.id,
+                              ) ?? null;
+                            const statusKey =
+                              liveConnection?.status ??
+                              (settings.providers.ollama.enabled ? "warning" : "disabled");
+                            const timeoutValue =
+                              typeof connection.requestTimeoutMs === "number"
+                                ? String(connection.requestTimeoutMs)
+                                : "";
+                            return (
                               <div
                                 key={connection.id}
-                                className="rounded-md border border-border/60 px-3 py-2"
+                                className="rounded-lg border border-border/60 px-3 py-3"
                               >
-                                <div className="flex items-center gap-2">
-                                  <span
-                                    className={cn(
-                                      "size-2 shrink-0 rounded-full",
-                                      PROVIDER_STATUS_STYLES[connection.status].dot,
-                                    )}
-                                  />
-                                  <span className="text-xs font-medium text-foreground">
-                                    {connection.name}
-                                  </span>
-                                  {connection.isDefault ? (
-                                    <span className="text-[10px] text-muted-foreground">
-                                      default
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <div className="flex items-center gap-2">
+                                    <span
+                                      className={cn(
+                                        "size-2 shrink-0 rounded-full",
+                                        PROVIDER_STATUS_STYLES[statusKey].dot,
+                                      )}
+                                    />
+                                    <span className="text-xs font-medium text-foreground">
+                                      {connection.name}
                                     </span>
+                                    {connection.isDefault ? (
+                                      <span className="text-[10px] text-muted-foreground">
+                                        default
+                                      </span>
+                                    ) : null}
+                                  </div>
+                                  <div className="flex items-center gap-2">
+                                    <Button
+                                      size="sm"
+                                      variant="ghost"
+                                      className="h-7 px-2 text-xs"
+                                      disabled={connection.isDefault}
+                                      onClick={() =>
+                                        updateOllamaConnections(
+                                          setDefaultOllamaConnection(
+                                            settings.providers.ollama.connections,
+                                            connection.id,
+                                          ),
+                                        )
+                                      }
+                                    >
+                                      Set default
+                                    </Button>
+                                    <Button
+                                      size="sm"
+                                      variant="ghost"
+                                      className="h-7 px-2 text-xs text-muted-foreground hover:text-destructive"
+                                      disabled={settings.providers.ollama.connections.length <= 1}
+                                      onClick={() => removeOllamaConnectionById(connection.id)}
+                                    >
+                                      <XIcon className="size-3.5" />
+                                      Remove
+                                    </Button>
+                                  </div>
+                                </div>
+
+                                <div className="mt-3 grid gap-3 md:grid-cols-2">
+                                  <label className="block">
+                                    <span className="text-xs font-medium text-foreground">
+                                      Connection id
+                                    </span>
+                                    <Input
+                                      className="mt-1.5"
+                                      value={connection.id}
+                                      onChange={(event) =>
+                                        patchOllamaConnection(connection.id, {
+                                          id: event.target.value,
+                                        })
+                                      }
+                                      spellCheck={false}
+                                    />
+                                  </label>
+                                  <label className="block">
+                                    <span className="text-xs font-medium text-foreground">
+                                      Name
+                                    </span>
+                                    <Input
+                                      className="mt-1.5"
+                                      value={connection.name}
+                                      onChange={(event) =>
+                                        patchOllamaConnection(connection.id, {
+                                          name: event.target.value,
+                                        })
+                                      }
+                                      spellCheck={false}
+                                    />
+                                  </label>
+                                  <label className="block md:col-span-2">
+                                    <span className="text-xs font-medium text-foreground">
+                                      Base URL
+                                    </span>
+                                    <Input
+                                      className="mt-1.5"
+                                      value={connection.baseUrl}
+                                      onChange={(event) =>
+                                        patchOllamaConnection(connection.id, {
+                                          baseUrl: event.target.value,
+                                        })
+                                      }
+                                      placeholder="http://127.0.0.1:11434"
+                                      spellCheck={false}
+                                    />
+                                  </label>
+                                  <label className="block">
+                                    <span className="text-xs font-medium text-foreground">
+                                      Auth mode
+                                    </span>
+                                    <Select
+                                      value={connection.authMode}
+                                      onValueChange={(value) => {
+                                        if (value === "none" || value === "bearer") {
+                                          patchOllamaConnection(connection.id, {
+                                            authMode: value,
+                                          });
+                                        }
+                                      }}
+                                    >
+                                      <SelectTrigger className="mt-1.5" aria-label="Auth mode">
+                                        <SelectValue>
+                                          {connection.authMode === "bearer"
+                                            ? "Bearer token"
+                                            : "None"}
+                                        </SelectValue>
+                                      </SelectTrigger>
+                                      <SelectPopup align="end" alignItemWithTrigger={false}>
+                                        <SelectItem hideIndicator value="none">
+                                          None
+                                        </SelectItem>
+                                        <SelectItem hideIndicator value="bearer">
+                                          Bearer token
+                                        </SelectItem>
+                                      </SelectPopup>
+                                    </Select>
+                                  </label>
+                                  <label className="block">
+                                    <span className="text-xs font-medium text-foreground">
+                                      Request timeout (ms)
+                                    </span>
+                                    <Input
+                                      className="mt-1.5"
+                                      inputMode="numeric"
+                                      value={timeoutValue}
+                                      onChange={(event) => {
+                                        const nextValue = event.target.value.trim();
+                                        patchOllamaConnection(connection.id, {
+                                          requestTimeoutMs:
+                                            nextValue.length === 0
+                                              ? undefined
+                                              : Number.parseInt(nextValue, 10),
+                                        });
+                                      }}
+                                      placeholder="120000"
+                                      spellCheck={false}
+                                    />
+                                  </label>
+                                  <label className="block md:col-span-2">
+                                    <span className="text-xs font-medium text-foreground">
+                                      API key
+                                    </span>
+                                    <Input
+                                      className="mt-1.5"
+                                      type="password"
+                                      value={connection.apiKey}
+                                      onChange={(event) =>
+                                        patchOllamaConnection(connection.id, {
+                                          apiKey: event.target.value,
+                                        })
+                                      }
+                                      placeholder={
+                                        connection.authMode === "bearer"
+                                          ? "Bearer token"
+                                          : "Optional"
+                                      }
+                                      spellCheck={false}
+                                    />
+                                  </label>
+                                  <label className="block md:col-span-2">
+                                    <span className="text-xs font-medium text-foreground">
+                                      Custom models
+                                    </span>
+                                    <textarea
+                                      className="mt-1.5 min-h-24 w-full rounded-lg border border-input bg-background px-3 py-2 text-sm text-foreground shadow-xs/5 outline-none transition focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/24"
+                                      value={connection.customModels.join("\n")}
+                                      onChange={(event) =>
+                                        patchOllamaConnection(connection.id, {
+                                          customModels: parseOllamaCustomModelsInput(
+                                            event.target.value,
+                                          ),
+                                        })
+                                      }
+                                      placeholder={"llama3\nqwen3:14b"}
+                                      spellCheck={false}
+                                    />
+                                    <span className="mt-1 block text-xs text-muted-foreground">
+                                      One model tag per line or comma-separated.
+                                    </span>
+                                  </label>
+                                </div>
+
+                                <div className="mt-2 space-y-1 text-[11px] text-muted-foreground">
+                                  <code className="block">
+                                    {liveConnection?.baseUrl ?? connection.baseUrl}
+                                  </code>
+                                  {liveConnection?.message ? (
+                                    <div>{liveConnection.message}</div>
                                   ) : null}
                                 </div>
-                                <code className="mt-1 block text-[11px] text-muted-foreground">
-                                  {connection.baseUrl}
-                                </code>
-                                {connection.message ? (
-                                  <div className="mt-1 text-[11px] text-muted-foreground">
-                                    {connection.message}
-                                  </div>
-                                ) : null}
                               </div>
-                            ))
-                          ) : (
-                            <div className="text-xs text-muted-foreground">
-                              No Ollama connections reported yet.
-                            </div>
-                          )}
+                            );
+                          })}
                         </div>
                       </div>
                     ) : null}

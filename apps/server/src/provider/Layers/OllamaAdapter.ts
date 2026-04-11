@@ -60,6 +60,15 @@ interface OllamaTurnSnapshot {
   readonly transcriptLength: number;
 }
 
+interface OllamaRuntimeItemSnapshot {
+  readonly id: RuntimeItemId;
+  readonly type: RuntimeItemType;
+  readonly title: string;
+  readonly status: "inProgress" | "completed" | "failed" | "declined";
+  readonly detail?: string;
+  readonly data?: unknown;
+}
+
 interface PendingApprovalState {
   readonly requestType: CanonicalRequestType;
   readonly deferred: {
@@ -81,12 +90,25 @@ interface OllamaSessionContext {
   transcript: OllamaChatMessage[];
   turns: OllamaTurnSnapshot[];
   connectionId: string | null;
+  activeTurnId: TurnId | null;
+  activeTaskId: RuntimeTaskId | null;
+  activeTurnItems: OllamaRuntimeItemSnapshot[];
   runningFiber: Fiber.Fiber<void, ProviderAdapterError> | null;
   abortController: AbortController | null;
   pendingApprovals: Map<string, PendingApprovalState>;
   pendingUserInputs: Map<string, PendingUserInputState>;
   approvedForSession: Set<CanonicalRequestType>;
+  interruptedTurnId: TurnId | null;
   stopped: boolean;
+}
+
+class OllamaInterruptedError extends Error {
+  readonly _tag = "OllamaInterruptedError";
+
+  constructor(readonly reason: string) {
+    super(reason);
+    this.name = "OllamaInterruptedError";
+  }
 }
 
 interface ResumeCursorState {
@@ -205,6 +227,55 @@ function titleForTool(name: string): string {
 function extractPlanMarkdown(text: string): string | null {
   const match = text.match(/<proposed_plan>\s*([\s\S]*?)\s*<\/proposed_plan>/i);
   return match?.[1]?.trim() || null;
+}
+
+function isAbortError(error: unknown): boolean {
+  if (error instanceof OllamaInterruptedError) {
+    return true;
+  }
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "name" in error &&
+    (error as { name?: unknown }).name === "AbortError"
+  );
+}
+
+function appendTurnItem(context: OllamaSessionContext, item: OllamaRuntimeItemSnapshot): void {
+  context.activeTurnItems = [...context.activeTurnItems, item];
+}
+
+function updateTurnItem(
+  context: OllamaSessionContext,
+  itemId: RuntimeItemId,
+  patch: Partial<OllamaRuntimeItemSnapshot>,
+): void {
+  context.activeTurnItems = context.activeTurnItems.map((item) =>
+    item.id === itemId ? { ...item, ...patch } : item,
+  );
+}
+
+function parseToolArguments(
+  toolName: string,
+  rawArguments: Record<string, unknown> | string,
+): Record<string, unknown> {
+  if (typeof rawArguments !== "string") {
+    return rawArguments ?? {};
+  }
+  try {
+    const parsed = JSON.parse(rawArguments) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new Error("Tool arguments must decode to an object.");
+    }
+    return parsed as Record<string, unknown>;
+  } catch (error) {
+    throw new Error(
+      `Invalid JSON arguments for tool '${toolName}': ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+      { cause: error },
+    );
+  }
 }
 
 async function readAttachmentImages(
@@ -461,6 +532,16 @@ const makeOllamaAdapter = Effect.fn("makeOllamaAdapter")(function* (
         status: "inProgress",
       },
     });
+    appendTurnItem(input.context, {
+      id: itemId,
+      type: itemType,
+      title: titleForTool(input.toolName),
+      status: "inProgress",
+      ...(detail ? { detail } : {}),
+      data: {
+        toolName: input.toolName,
+      },
+    });
 
     const approvalType = approvalRequestTypeForTool(input.toolName);
     if (
@@ -485,6 +566,7 @@ const makeOllamaAdapter = Effect.fn("makeOllamaAdapter")(function* (
             status: "declined",
           },
         });
+        updateTurnItem(input.context, itemId, { status: "declined" });
         return `Tool execution declined: ${input.toolName}`;
       }
       if (decision === "acceptForSession") {
@@ -494,85 +576,111 @@ const makeOllamaAdapter = Effect.fn("makeOllamaAdapter")(function* (
 
     const cwd = input.context.session.cwd ?? process.cwd();
     let resultText: string;
-    switch (input.toolName) {
-      case "list_files":
-        resultText = yield* Effect.promise(() =>
-          listFiles(
-            cwd,
-            typeof input.args.path === "string" ? input.args.path : undefined,
-            typeof input.args.query === "string" ? input.args.query : undefined,
-          ),
-        );
-        break;
-      case "read_file":
-        resultText = yield* Effect.promise(() =>
-          readWorkspaceFile(cwd, String(input.args.path ?? "")),
-        );
-        break;
-      case "write_file":
-        resultText = yield* Effect.promise(() =>
-          writeWorkspaceFile(
-            cwd,
-            String(input.args.path ?? ""),
-            typeof input.args.content === "string" ? input.args.content : "",
-          ),
-        );
-        break;
-      case "run_command":
-        resultText = yield* Effect.promise(() =>
-          runShellCommand(cwd, typeof input.args.command === "string" ? input.args.command : ""),
-        );
-        break;
-      case "update_plan": {
-        const explanation =
-          typeof input.args.explanation === "string" ? input.args.explanation : null;
-        const plan = Array.isArray(input.args.plan)
-          ? input.args.plan
-              .filter(
-                (step): step is { step: string; status: "pending" | "inProgress" | "completed" } =>
-                  typeof step === "object" &&
-                  step !== null &&
-                  typeof (step as { step?: unknown }).step === "string" &&
-                  ((step as { status?: unknown }).status === "pending" ||
-                    (step as { status?: unknown }).status === "inProgress" ||
-                    (step as { status?: unknown }).status === "completed"),
-              )
-              .map((step) => ({ step: step.step, status: step.status }))
-          : [];
-        yield* offerRuntimeEvent({
-          ...baseEvent({ threadId: input.context.session.threadId, turnId: input.turnId }),
-          type: "turn.plan.updated",
-          payload: {
-            ...(explanation ? { explanation } : {}),
-            plan,
+    try {
+      resultText = yield* Effect.gen(function* () {
+        switch (input.toolName) {
+          case "list_files":
+            return yield* Effect.promise(() =>
+              listFiles(
+                cwd,
+                typeof input.args.path === "string" ? input.args.path : undefined,
+                typeof input.args.query === "string" ? input.args.query : undefined,
+              ),
+            );
+          case "read_file":
+            return yield* Effect.promise(() =>
+              readWorkspaceFile(cwd, String(input.args.path ?? "")),
+            );
+          case "write_file":
+            return yield* Effect.promise(() =>
+              writeWorkspaceFile(
+                cwd,
+                String(input.args.path ?? ""),
+                typeof input.args.content === "string" ? input.args.content : "",
+              ),
+            );
+          case "run_command":
+            return yield* Effect.promise(() =>
+              runShellCommand(
+                cwd,
+                typeof input.args.command === "string" ? input.args.command : "",
+              ),
+            );
+          case "update_plan": {
+            const explanation =
+              typeof input.args.explanation === "string" ? input.args.explanation : null;
+            const plan = Array.isArray(input.args.plan)
+              ? input.args.plan
+                  .filter(
+                    (
+                      step,
+                    ): step is { step: string; status: "pending" | "inProgress" | "completed" } =>
+                      typeof step === "object" &&
+                      step !== null &&
+                      typeof (step as { step?: unknown }).step === "string" &&
+                      ((step as { status?: unknown }).status === "pending" ||
+                        (step as { status?: unknown }).status === "inProgress" ||
+                        (step as { status?: unknown }).status === "completed"),
+                  )
+                  .map((step) => ({ step: step.step, status: step.status }))
+              : [];
+            yield* offerRuntimeEvent({
+              ...baseEvent({ threadId: input.context.session.threadId, turnId: input.turnId }),
+              type: "turn.plan.updated",
+              payload: {
+                ...(explanation ? { explanation } : {}),
+                plan,
+              },
+            });
+            return "Plan updated.";
+          }
+          case "ask_user_question": {
+            const questions = Array.isArray(input.args.questions)
+              ? input.args.questions.filter(
+                  (question): question is UserInputQuestion =>
+                    typeof question === "object" &&
+                    question !== null &&
+                    typeof (question as { id?: unknown }).id === "string" &&
+                    typeof (question as { header?: unknown }).header === "string" &&
+                    typeof (question as { question?: unknown }).question === "string" &&
+                    Array.isArray((question as { options?: unknown }).options),
+                )
+              : [];
+            const answers = yield* emitUserInputRequest({
+              context: input.context,
+              turnId: input.turnId,
+              questions,
+            });
+            return JSON.stringify(answers, null, 2);
+          }
+          default:
+            return `Unsupported tool: ${input.toolName}`;
+        }
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      updateTurnItem(input.context, itemId, {
+        status: "failed",
+        data: {
+          toolName: input.toolName,
+          error: message,
+        },
+      });
+      yield* offerRuntimeEvent({
+        ...baseEvent({ threadId: input.context.session.threadId, turnId: input.turnId, itemId }),
+        type: "item.completed",
+        payload: {
+          itemType,
+          title: titleForTool(input.toolName),
+          ...(detail ? { detail } : {}),
+          status: "failed",
+          data: {
+            toolName: input.toolName,
+            error: message,
           },
-        });
-        resultText = "Plan updated.";
-        break;
-      }
-      case "ask_user_question": {
-        const questions = Array.isArray(input.args.questions)
-          ? input.args.questions.filter(
-              (question): question is UserInputQuestion =>
-                typeof question === "object" &&
-                question !== null &&
-                typeof (question as { id?: unknown }).id === "string" &&
-                typeof (question as { header?: unknown }).header === "string" &&
-                typeof (question as { question?: unknown }).question === "string" &&
-                Array.isArray((question as { options?: unknown }).options),
-            )
-          : [];
-        const answers = yield* emitUserInputRequest({
-          context: input.context,
-          turnId: input.turnId,
-          questions,
-        });
-        resultText = JSON.stringify(answers, null, 2);
-        break;
-      }
-      default:
-        resultText = `Unsupported tool: ${input.toolName}`;
-        break;
+        },
+      });
+      resultText = `Tool execution failed: ${message}`;
     }
 
     yield* offerRuntimeEvent({
@@ -586,6 +694,13 @@ const makeOllamaAdapter = Effect.fn("makeOllamaAdapter")(function* (
         data: {
           toolName: input.toolName,
         },
+      },
+    });
+    updateTurnItem(input.context, itemId, {
+      status: "completed",
+      data: {
+        toolName: input.toolName,
+        output: resultText,
       },
     });
     return resultText;
@@ -718,6 +833,8 @@ const makeOllamaAdapter = Effect.fn("makeOllamaAdapter")(function* (
         context.connectionId,
       );
       context.connectionId = connection.id;
+      context.activeTurnId = turnId;
+      context.activeTurnItems = [];
       context.session = {
         ...context.session,
         model:
@@ -731,6 +848,7 @@ const makeOllamaAdapter = Effect.fn("makeOllamaAdapter")(function* (
       yield* persistSession(context);
 
       const taskId = asRuntimeTaskId(randomUUID());
+      context.activeTaskId = taskId;
       yield* offerRuntimeEvent({
         ...baseEvent({ threadId: context.session.threadId }),
         type: "session.state.changed",
@@ -811,10 +929,7 @@ const makeOllamaAdapter = Effect.fn("makeOllamaAdapter")(function* (
               for (const toolCall of message.tool_calls) {
                 const fn = toolCall.function;
                 if (typeof fn?.name !== "string") continue;
-                const args =
-                  typeof fn.arguments === "string"
-                    ? (JSON.parse(fn.arguments) as Record<string, unknown>)
-                    : (fn.arguments ?? {});
+                const args = parseToolArguments(fn.name, fn.arguments ?? {});
                 assistantToolCalls.push({ name: fn.name, args });
               }
             }
@@ -885,7 +1000,7 @@ const makeOllamaAdapter = Effect.fn("makeOllamaAdapter")(function* (
 
       context.turns.push({
         id: turnId,
-        items: [],
+        items: context.activeTurnItems,
         transcriptLength: context.transcript.length,
       });
       context.session = {
@@ -900,6 +1015,10 @@ const makeOllamaAdapter = Effect.fn("makeOllamaAdapter")(function* (
         } satisfies ResumeCursorState,
         updatedAt: now(),
       };
+      context.activeTurnId = null;
+      context.activeTaskId = null;
+      context.activeTurnItems = [];
+      context.interruptedTurnId = null;
       context.runningFiber = null;
       context.abortController = null;
       yield* persistSession(context);
@@ -926,9 +1045,36 @@ const makeOllamaAdapter = Effect.fn("makeOllamaAdapter")(function* (
         payload: { state: "ready" },
       });
     }).pipe((effect) =>
-      Effect.catch(effect, (error: ProviderAdapterError) => {
+      Effect.catch(effect, (error: unknown) => {
         const message = error instanceof Error ? error.message : "Ollama turn failed.";
         return Effect.gen(function* () {
+          const interrupted =
+            isAbortError(error) ||
+            (context.interruptedTurnId !== null &&
+              context.activeTurnId !== null &&
+              context.interruptedTurnId === context.activeTurnId);
+
+          if (interrupted) {
+            context.session = {
+              ...context.session,
+              status: "ready",
+              activeTurnId: undefined,
+              updatedAt: now(),
+            };
+            context.activeTurnId = null;
+            context.activeTaskId = null;
+            context.activeTurnItems = [];
+            context.interruptedTurnId = null;
+            context.runningFiber = null;
+            context.abortController = null;
+            yield* persistSession(context);
+            return yield* new ProviderAdapterRequestError({
+              provider: PROVIDER,
+              method: "sendTurn",
+              detail: "Ollama turn interrupted.",
+            });
+          }
+
           context.session = {
             ...context.session,
             status: "error",
@@ -936,6 +1082,10 @@ const makeOllamaAdapter = Effect.fn("makeOllamaAdapter")(function* (
             activeTurnId: undefined,
             updatedAt: now(),
           };
+          context.activeTurnId = null;
+          context.activeTaskId = null;
+          context.activeTurnItems = [];
+          context.interruptedTurnId = null;
           context.runningFiber = null;
           context.abortController = null;
           yield* persistSession(context);
@@ -998,11 +1148,15 @@ const makeOllamaAdapter = Effect.fn("makeOllamaAdapter")(function* (
           input.modelSelection?.provider === "ollama"
             ? (input.modelSelection.options?.connectionId ?? resume.connectionId ?? null)
             : (resume.connectionId ?? null),
+        activeTurnId: null,
+        activeTaskId: null,
+        activeTurnItems: [],
         runningFiber: null,
         abortController: null,
         pendingApprovals: new Map(),
         pendingUserInputs: new Map(),
         approvedForSession: new Set(),
+        interruptedTurnId: null,
         stopped: false,
       };
       yield* persistSession(context);
@@ -1041,11 +1195,36 @@ const makeOllamaAdapter = Effect.fn("makeOllamaAdapter")(function* (
   const interruptTurn: OllamaAdapterShape["interruptTurn"] = Effect.fn("ollamaInterruptTurn")(
     function* (threadId) {
       const context = yield* getSession(threadId);
+      const activeTurnId = context.activeTurnId;
+      const activeTaskId = context.activeTaskId;
+      if (activeTurnId) {
+        context.interruptedTurnId = activeTurnId;
+      }
       if (context.abortController && !context.abortController.signal.aborted) {
         context.abortController.abort();
       }
       if (context.runningFiber) {
         yield* Fiber.interrupt(context.runningFiber);
+      }
+      if (activeTurnId) {
+        yield* offerRuntimeEvent({
+          ...baseEvent({ threadId: context.session.threadId, turnId: activeTurnId }),
+          type: "turn.aborted",
+          payload: {
+            reason: "Interrupted by user",
+          },
+        });
+      }
+      if (activeTurnId && activeTaskId) {
+        yield* offerRuntimeEvent({
+          ...baseEvent({ threadId: context.session.threadId, turnId: activeTurnId }),
+          type: "task.completed",
+          payload: {
+            taskId: activeTaskId,
+            status: "stopped",
+            summary: "Ollama turn interrupted",
+          },
+        });
       }
       context.session = {
         ...context.session,
@@ -1053,8 +1232,17 @@ const makeOllamaAdapter = Effect.fn("makeOllamaAdapter")(function* (
         activeTurnId: undefined,
         updatedAt: now(),
       };
+      context.activeTurnId = null;
+      context.activeTaskId = null;
+      context.activeTurnItems = [];
       context.runningFiber = null;
+      context.abortController = null;
       yield* persistSession(context);
+      yield* offerRuntimeEvent({
+        ...baseEvent({ threadId: context.session.threadId }),
+        type: "session.state.changed",
+        payload: { state: "ready" },
+      });
     },
   );
 
@@ -1095,6 +1283,12 @@ const makeOllamaAdapter = Effect.fn("makeOllamaAdapter")(function* (
         activeTurnId: undefined,
         updatedAt: now(),
       };
+      context.activeTurnId = null;
+      context.activeTaskId = null;
+      context.activeTurnItems = [];
+      context.interruptedTurnId = null;
+      context.runningFiber = null;
+      context.abortController = null;
       yield* persistSession(context);
       yield* offerRuntimeEvent({
         ...baseEvent({ threadId }),

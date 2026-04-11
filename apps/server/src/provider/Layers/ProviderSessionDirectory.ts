@@ -22,11 +22,7 @@ function decodeProviderKind(
   providerName: string,
   operation: string,
 ): Effect.Effect<ProviderKind, ProviderSessionDirectoryPersistenceError> {
-  if (
-    providerName === "codex" ||
-    providerName === "claudeAgent" ||
-    providerName === "ollama"
-  ) {
+  if (providerName === "codex" || providerName === "claudeAgent" || providerName === "ollama") {
     return Effect.succeed(providerName as ProviderKind);
   }
   return Effect.fail(

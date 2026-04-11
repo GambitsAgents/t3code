@@ -8,6 +8,7 @@ import {
 import { normalizeModelSlug, resolveSelectableModel } from "@t3tools/shared/model";
 import { getComposerProviderState } from "./components/chat/composerProviderRegistry";
 import { UnifiedSettings } from "@t3tools/contracts/settings";
+import { resolveOllamaConnectionId } from "./ollamaConnections";
 import {
   getDefaultServerModel,
   getProviderModels,
@@ -58,10 +59,7 @@ const PROVIDER_CUSTOM_MODEL_CONFIG: Record<ProviderKind, ProviderCustomModelConf
 export const MODEL_PROVIDER_SETTINGS = Object.values(PROVIDER_CUSTOM_MODEL_CONFIG);
 
 export function getDefaultOllamaConnectionId(settings: UnifiedSettings): string | undefined {
-  const defaultConnection =
-    settings.providers.ollama.connections.find((connection) => connection.isDefault) ??
-    settings.providers.ollama.connections[0];
-  return defaultConnection?.id;
+  return resolveOllamaConnectionId(settings, undefined);
 }
 
 function getProviderCustomModels(
@@ -97,12 +95,11 @@ export function buildModelSelection(input: {
       return options ? { provider, model, options } : { provider, model };
     }
     case "ollama": {
-      const options =
-        (input.options as ProviderModelOptions["ollama"] | undefined) ??
-        (() => {
-          const connectionId = getDefaultOllamaConnectionId(settings);
-          return connectionId ? { connectionId } : undefined;
-        })();
+      const options = (() => {
+        const candidate = input.options as ProviderModelOptions["ollama"] | undefined;
+        const connectionId = resolveOllamaConnectionId(settings, candidate?.connectionId);
+        return connectionId ? { connectionId } : undefined;
+      })();
       return options ? { provider, model, options } : { provider, model };
     }
   }

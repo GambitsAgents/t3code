@@ -82,7 +82,10 @@ const makeOllamaTextGeneration = Effect.gen(function* () {
         }),
     });
 
-    const raw = responseText.trim().replace(/^```json\n?/, "").replace(/\n?```$/, "");
+    const raw = responseText
+      .trim()
+      .replace(/^```json\n?/, "")
+      .replace(/\n?```$/, "");
     const parsed = yield* Effect.try({
       try: () => JSON.parse(raw) as unknown,
       catch: (cause) =>
